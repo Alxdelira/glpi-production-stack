@@ -1,5 +1,6 @@
 <div align="center">
-
+ <img alt="Alexandre's personal logo" src="https://github.com/Alxdelira/Alxdelira/raw/main/.github/assets/logo.png" width="140" />
+  
 # 🚀 GLPI Production Stack
 
 ### Infraestrutura Enterprise para GLPI com Traefik, MySQL 8.0 e Redis
