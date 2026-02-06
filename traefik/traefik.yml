@@ -1,0 +1,99 @@
+# ============================================
+# Traefik Static Configuration
+# ============================================
+
+global:
+  checkNewVersion: true
+  sendAnonymousUsage: false
+
+# API e Dashboard
+api:
+  dashboard: true
+  insecure: false  # Mude para false em produção
+
+# Entry Points
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: letsencrypt
+        domains:
+          - main: example.com  # Altere para seu domínio
+            sans:
+              - "*.example.com"
+      middlewares:
+        - security-headers@file
+        - rate-limit@file
+
+# Providers
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: glpi_network
+    watch: true
+    
+  file:
+    directory: /dynamic
+    watch: true
+
+# Certificados SSL - Let's Encrypt
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: seu-email@example.com  # ALTERE AQUI
+      storage: /acme.json
+      caServer: https://acme-v02.api.letsencrypt.org/directory
+      # Use staging durante testes:
+      # caServer: https://acme-staging-v02.api.letsencrypt.org/directory
+      
+      # HTTP Challenge
+      httpChallenge:
+        entryPoint: web
+      
+      # DNS Challenge (recomendado para wildcard)
+      # Descomente e configure conforme seu provider
+      # dnsChallenge:
+      #   provider: cloudflare
+      #   delayBeforeCheck: 30
+      #   resolvers:
+      #     - "1.1.1.1:53"
+      #     - "8.8.8.8:53"
+
+# Logs
+log:
+  level: INFO  # DEBUG, INFO, WARN, ERROR
+  filePath: /var/log/traefik/traefik.log
+  format: json
+
+accessLog:
+  filePath: /var/log/traefik/access.log
+  format: json
+  bufferingSize: 100
+  filters:
+    statusCodes:
+      - "400-499"
+      - "500-599"
+
+# Métricas (Prometheus)
+metrics:
+  prometheus:
+    addEntryPointsLabels: true
+    addRoutersLabels: true
+    addServicesLabels: true
+    entryPoint: metrics
+    manualRouting: true
+
+# Health Check
+ping:
+  entryPoint: web

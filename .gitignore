@@ -1,0 +1,85 @@
+# ============================================
+# GLPI Production Stack - Git Ignore
+# ============================================
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Traefik
+traefik/acme.json
+traefik/*.json
+
+# Logs
+logs/
+*.log
+
+# Backups
+backups/
+*.sql
+*.sql.gz
+*.tar.gz
+*.zip
+
+# Docker volumes data
+volumes/
+data/
+
+# Custom configurations (keep examples)
+config/*
+!config/.gitkeep
+!config/**/.example
+
+# OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.sublime-*
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+*.backup
+
+# SSH keys
+*.pem
+*.key
+*.crt
+id_rsa*
+known_hosts
+
+# Cache
+.cache/
+__pycache__/
+*.pyc
+
+# Node modules (se usar algum tool JS)
+node_modules/
+package-lock.json
+yarn.lock
+
+# Terraform (se usar)
+.terraform/
+*.tfstate
+*.tfstate.backup
+
+# Ansible (se usar)
+*.retry
+
+# Database dumps
+*.dump
+*.dmp
+
+# Compressed files
+*.rar
+*.7z
+
+# Editor configs (opcional, mantenha se quiser compartilhar)
+# .editorconfig

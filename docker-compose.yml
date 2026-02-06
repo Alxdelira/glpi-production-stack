@@ -1,0 +1,400 @@
+services:
+  # ============================================
+  # TRAEFIK - Reverse Proxy & Load Balancer
+  # ============================================
+  traefik:
+    image: traefik:v2.11
+    container_name: glpi_traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"  # Dashboard (desabilite em produção ou proteja)
+    
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/traefik.yml:ro
+      - ./traefik/dynamic:/dynamic:ro
+      - ./traefik/acme.json:/acme.json
+      - ./logs/traefik:/var/log/traefik
+    
+    environment:
+      - TZ=America/Manaus
+      # Para Let's Encrypt (descomente e configure)
+      # - CLOUDFLARE_EMAIL=${CLOUDFLARE_EMAIL}
+      # - CLOUDFLARE_API_KEY=${CLOUDFLARE_API_KEY}
+    
+    networks:
+      - glpi_network
+    
+    labels:
+      - "traefik.enable=true"
+      
+      # Dashboard
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${DOMAIN}`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls=true"
+      - "traefik.http.routers.traefik-dashboard.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+      - "traefik.http.routers.traefik-dashboard.middlewares=auth-dashboard"
+      
+      # Middleware de autenticação (gere com: htpasswd -nb admin password)
+      - "traefik.http.middlewares.auth-dashboard.basicauth.users=${TRAEFIK_DASHBOARD_AUTH}"
+    
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+
+  # ============================================
+  # GLPI - Application
+  # ============================================
+  glpi:
+    image: glpi/glpi:latest
+    container_name: glpi_app
+    restart: unless-stopped
+    hostname: glpi
+    
+    volumes:
+      # Separação de dados por tipo
+      - glpi_data:/var/www/html/glpi
+      - glpi_config:/var/www/html/glpi/config
+      - glpi_files:/var/www/html/glpi/files
+      - glpi_plugins:/var/www/html/glpi/plugins
+      - glpi_marketplace:/var/www/html/glpi/marketplace
+      - ./logs/glpi:/var/log/glpi:rw
+      
+      # Custom PHP config (opcional)
+      # - ./config/glpi/php.ini:/usr/local/etc/php/conf.d/custom.ini:ro
+    
+    env_file: 
+      - .env
+    
+    environment:
+      # Timezone
+      - TIMEZONE=America/Manaus
+      - TZ=America/Manaus
+      
+      # Database
+      - GLPI_DB_HOST=db
+      - GLPI_DB_NAME=${GLPI_DB_NAME}
+      - GLPI_DB_USER=${GLPI_DB_USER}
+      - GLPI_DB_PASSWORD=${GLPI_DB_PASSWORD}
+      
+      # PHP Otimizações
+      - PHP_MEMORY_LIMIT=1024M
+      - PHP_MAX_EXECUTION_TIME=600
+      - PHP_UPLOAD_MAX_FILESIZE=200M
+      - PHP_POST_MAX_SIZE=200M
+      - PHP_MAX_INPUT_VARS=5000
+      
+      # OPcache
+      - PHP_OPCACHE_ENABLE=1
+      - PHP_OPCACHE_MEMORY_CONSUMPTION=256
+      - PHP_OPCACHE_MAX_ACCELERATED_FILES=20000
+      - PHP_OPCACHE_REVALIDATE_FREQ=60
+      
+      # Session
+      - PHP_SESSION_COOKIE_HTTPONLY=on
+      - PHP_SESSION_COOKIE_SECURE=on
+      - PHP_SESSION_COOKIE_SAMESITE=Lax
+      
+      # Redis Cache
+      - GLPI_CACHE_REDIS=yes
+      - GLPI_CACHE_REDIS_HOST=redis
+      - GLPI_CACHE_REDIS_PORT=6379
+    
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    
+    networks:
+      - glpi_network
+    
+    labels:
+      - "traefik.enable=true"
+      
+      # HTTP Router
+      - "traefik.http.routers.glpi.rule=Host(`${DOMAIN}`) || Host(`www.${DOMAIN}`)"
+      - "traefik.http.routers.glpi.entrypoints=websecure"
+      - "traefik.http.routers.glpi.tls=true"
+      - "traefik.http.routers.glpi.tls.certresolver=letsencrypt"
+      
+      # Service
+      - "traefik.http.services.glpi.loadbalancer.server.port=80"
+      - "traefik.http.services.glpi.loadbalancer.sticky.cookie=true"
+      - "traefik.http.services.glpi.loadbalancer.sticky.cookie.name=glpi_sticky"
+      - "traefik.http.services.glpi.loadbalancer.sticky.cookie.secure=true"
+      
+      # Middlewares
+      - "traefik.http.routers.glpi.middlewares=glpi-headers,glpi-compress,glpi-ratelimit"
+      
+      # Redirect www to non-www
+      - "traefik.http.middlewares.glpi-redirect-www.redirectregex.regex=^https://www\\.(.+)"
+      - "traefik.http.middlewares.glpi-redirect-www.redirectregex.replacement=https://$${1}"
+      - "traefik.http.middlewares.glpi-redirect-www.redirectregex.permanent=true"
+      
+      # Security Headers
+      - "traefik.http.middlewares.glpi-headers.headers.sslredirect=true"
+      - "traefik.http.middlewares.glpi-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.glpi-headers.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.glpi-headers.headers.stsPreload=true"
+      - "traefik.http.middlewares.glpi-headers.headers.forceSTSHeader=true"
+      - "traefik.http.middlewares.glpi-headers.headers.frameDeny=true"
+      - "traefik.http.middlewares.glpi-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.glpi-headers.headers.browserXssFilter=true"
+      - "traefik.http.middlewares.glpi-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
+      - "traefik.http.middlewares.glpi-headers.headers.permissionsPolicy=geolocation=(), microphone=(), camera=()"
+      
+      # Compression
+      - "traefik.http.middlewares.glpi-compress.compress=true"
+      
+      # Rate Limiting
+      - "traefik.http.middlewares.glpi-ratelimit.ratelimit.average=100"
+      - "traefik.http.middlewares.glpi-ratelimit.ratelimit.period=1m"
+      - "traefik.http.middlewares.glpi-ratelimit.ratelimit.burst=50"
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/status.php"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 4G
+        reservations:
+          cpus: '2'
+          memory: 1G
+
+  # ============================================
+  # MySQL Database
+  # ============================================
+  db:
+    image: mysql:8.0
+    container_name: glpi_db
+    restart: unless-stopped
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --default-authentication-plugin=mysql_native_password
+      --max_allowed_packet=128M
+      --innodb_buffer_pool_size=2G
+      --innodb_buffer_pool_instances=4
+      --innodb_log_file_size=512M
+      --innodb_log_buffer_size=64M
+      --innodb_flush_log_at_trx_commit=2
+      --innodb_flush_method=O_DIRECT
+      --innodb_file_per_table=1
+      --innodb_read_io_threads=8
+      --innodb_write_io_threads=8
+      --query_cache_type=0
+      --tmp_table_size=128M
+      --max_heap_table_size=128M
+      --table_open_cache=4096
+      --table_definition_cache=2048
+      --open_files_limit=10000
+      --max_connections=500
+      --thread_cache_size=50
+      --slow_query_log=1
+      --slow_query_log_file=/var/log/mysql/slow.log
+      --long_query_time=2
+      --log_queries_not_using_indexes=1
+      --performance-schema=ON
+    
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./logs/mysql:/var/log/mysql:rw
+      - ./backups/mysql:/backups:rw
+      # Custom MySQL config (opcional)
+      # - ./config/mysql/custom.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${GLPI_DB_NAME}
+      MYSQL_USER: ${GLPI_DB_USER}
+      MYSQL_PASSWORD: ${GLPI_DB_PASSWORD}
+      TZ: America/Manaus
+    
+    networks:
+      - glpi_network
+    
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 4G
+        reservations:
+          cpus: '2'
+          memory: 2G
+
+  # ============================================
+  # Redis Cache
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: glpi_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+      --appendonly yes
+      --appendfsync everysec
+      --auto-aof-rewrite-percentage 100
+      --auto-aof-rewrite-min-size 64mb
+      --tcp-backlog 511
+      --timeout 0
+      --tcp-keepalive 300
+      --daemonize no
+      --loglevel notice
+    
+    volumes:
+      - redis_data:/data
+      - ./logs/redis:/var/log/redis:rw
+    
+    networks:
+      - glpi_network
+    
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 768M
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # ============================================
+  # Backup Automático
+  # ============================================
+  backup:
+    image: fradelg/mysql-cron-backup:latest
+    container_name: glpi_backup
+    restart: unless-stopped
+    
+    depends_on:
+      db:
+        condition: service_healthy
+    
+    volumes:
+      - ./backups/mysql:/backup
+    
+    environment:
+      - MYSQL_HOST=db
+      - MYSQL_PORT=3306
+      - MYSQL_USER=${GLPI_DB_USER}
+      - MYSQL_PASS=${GLPI_DB_PASSWORD}
+      - MYSQL_DATABASE=${GLPI_DB_NAME}
+      - CRON_TIME=0 3 * * *
+      - MAX_BACKUPS=14
+      - INIT_BACKUP=1
+      - INIT_RESTORE_LATEST=0
+      - GZIP_LEVEL=9
+      - TZ=America/Manaus
+    
+    networks:
+      - glpi_network
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  # ============================================
+  # Watchtower - Auto Update (Opcional)
+  # ============================================
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: glpi_watchtower
+    restart: unless-stopped
+    
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    
+    environment:
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_POLL_INTERVAL=86400  # 24 horas
+      - WATCHTOWER_ROLLING_RESTART=true
+      - WATCHTOWER_INCLUDE_STOPPED=false
+      - WATCHTOWER_REVIVE_STOPPED=false
+      - TZ=America/Manaus
+      # Notificações (opcional)
+      # - WATCHTOWER_NOTIFICATIONS=email
+      # - WATCHTOWER_NOTIFICATION_EMAIL_FROM=${WATCHTOWER_EMAIL_FROM}
+      # - WATCHTOWER_NOTIFICATION_EMAIL_TO=${WATCHTOWER_EMAIL_TO}
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER=${WATCHTOWER_EMAIL_SERVER}
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER_PORT=${WATCHTOWER_EMAIL_PORT}
+    
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"  # Não auto-atualizar o próprio watchtower
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128M
+
+volumes:
+  glpi_data:
+    driver: local
+  glpi_config:
+    driver: local
+  glpi_files:
+    driver: local
+  glpi_plugins:
+    driver: local
+  glpi_marketplace:
+    driver: local
+  db_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  glpi_network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.28.0.0/16
+          gateway: 172.28.0.1
+    driver_opts:
+      com.docker.network.bridge.name: br_glpi
